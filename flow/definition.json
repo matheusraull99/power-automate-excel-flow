@@ -1,0 +1,261 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "defaultValue": {},
+      "type": "Object"
+    }
+  },
+  "triggers": {
+    "When_a_row_is_added": {
+      "type": "OpenApiConnection",
+      "inputs": {
+        "host": {
+          "connectionName": "shared_excelonlinebusiness",
+          "operationId": "GetOnNewItems",
+          "apiId": "/providers/Microsoft.PowerApps/apis/shared_excelonlinebusiness"
+        },
+        "parameters": {
+          "source": "me",
+          "drive": "OneDrive",
+          "file": "/Despesas/Despesas.xlsx",
+          "table": "TabelaDespesas"
+        }
+      },
+      "recurrence": {
+        "frequency": "Minute",
+        "interval": 3
+      },
+      "metadata": {
+        "operationMetadataId": "intake-expenses-trigger"
+      }
+    }
+  },
+  "actions": {
+    "Initialize_LimitesPorCategoria": {
+      "type": "InitializeVariable",
+      "inputs": {
+        "variables": [
+          {
+            "name": "LimitesPorCategoria",
+            "type": "Object",
+            "value": {
+              "Alimentação": 150,
+              "Transporte": 200,
+              "Hospedagem": 600,
+              "Material de Escritório": 300,
+              "Software": 1000,
+              "Outros": 100
+            }
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Initialize_Resumo": {
+      "type": "InitializeVariable",
+      "inputs": {
+        "variables": [
+          {
+            "name": "Resumo",
+            "type": "Object",
+            "value": {}
+          }
+        ]
+      },
+      "runAfter": {
+        "Initialize_LimitesPorCategoria": ["Succeeded"]
+      }
+    },
+    "Normalizar_fornecedor": {
+      "type": "Compose",
+      "inputs": "@if(contains(toLower(triggerOutputs()?['body/vendor']), 'uber'), 'Uber', if(contains(toLower(triggerOutputs()?['body/vendor']), 'ifood'), 'iFood', if(contains(toLower(triggerOutputs()?['body/vendor']), 'hotel'), 'Hotel', if(contains(toLower(triggerOutputs()?['body/vendor']), 'airbnb'), 'Airbnb', if(contains(toLower(triggerOutputs()?['body/vendor']), 'kabum'), 'KaBuM', if(contains(toLower(triggerOutputs()?['body/vendor']), 'microsoft'), 'Microsoft', if(contains(toLower(triggerOutputs()?['body/vendor']), 'github'), 'GitHub', triggerOutputs()?['body/vendor']))))))) ",
+      "runAfter": {
+        "Initialize_Resumo": ["Succeeded"]
+      }
+    },
+    "Inferir_categoria": {
+      "type": "Compose",
+      "inputs": "@if(contains(toLower(triggerOutputs()?['body/vendor']), 'uber'), 'Transporte', if(contains(toLower(triggerOutputs()?['body/vendor']), 'ifood'), 'Alimentação', if(contains(toLower(triggerOutputs()?['body/vendor']), 'hotel'), 'Hospedagem', if(contains(toLower(triggerOutputs()?['body/vendor']), 'microsoft'), 'Software', if(contains(toLower(triggerOutputs()?['body/vendor']), 'kabum'), 'Material de Escritório', 'Outros')))))",
+      "runAfter": {
+        "Normalizar_fornecedor": ["Succeeded"]
+      }
+    },
+    "Limite_da_categoria": {
+      "type": "Compose",
+      "inputs": "@coalesce(variables('LimitesPorCategoria')?[outputs('Inferir_categoria')], variables('LimitesPorCategoria')?['Outros'])",
+      "runAfter": {
+        "Inferir_categoria": ["Succeeded"]
+      }
+    },
+    "Condition_Linha_valida": {
+      "type": "If",
+      "expression": {
+        "and": [
+          {
+            "equals": ["@empty(triggerOutputs()?['body/employee'])", false]
+          },
+          {
+            "equals": ["@empty(triggerOutputs()?['body/date'])", false]
+          },
+          {
+            "equals": ["@greater(float(coalesce(triggerOutputs()?['body/amount'], 0)), 0)", true]
+          }
+        ]
+      },
+      "actions": {
+        "Condition_Dentro_do_limite": {
+          "type": "If",
+          "expression": {
+            "and": [
+              {
+                "less": [
+                  "@float(triggerOutputs()?['body/amount'])",
+                  "@add(float(outputs('Limite_da_categoria')), 0.0001)"
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Status_Aprovado": {
+              "type": "Compose",
+              "inputs": "Aprovado",
+              "runAfter": {}
+            },
+            "Violacao_Nao": {
+              "type": "Compose",
+              "inputs": "Não",
+              "runAfter": {
+                "Status_Aprovado": ["Succeeded"]
+              }
+            }
+          },
+          "else": {
+            "actions": {
+              "Status_Violacao": {
+                "type": "Compose",
+                "inputs": "Violação",
+                "runAfter": {}
+              },
+              "Violacao_Sim": {
+                "type": "Compose",
+                "inputs": "Sim",
+                "runAfter": {
+                  "Status_Violacao": ["Succeeded"]
+                }
+              },
+              "Motivo_Violacao": {
+                "type": "Compose",
+                "inputs": "@concat('Valor R$ ', formatNumber(float(triggerOutputs()?['body/amount']), 'F2'), ' excede o limite de R$ ', formatNumber(float(outputs('Limite_da_categoria')), 'F2'), ' para ', outputs('Inferir_categoria'))",
+                "runAfter": {
+                  "Violacao_Sim": ["Succeeded"]
+                }
+              }
+            }
+          },
+          "runAfter": {}
+        }
+      },
+      "else": {
+        "actions": {
+          "Status_Invalido": {
+            "type": "Compose",
+            "inputs": "Inválido",
+            "runAfter": {}
+          },
+          "Violacao_Invalido": {
+            "type": "Compose",
+            "inputs": "Sim",
+            "runAfter": {
+              "Status_Invalido": ["Succeeded"]
+            }
+          }
+        }
+      },
+      "runAfter": {
+        "Limite_da_categoria": ["Succeeded"]
+      }
+    },
+    "Add_a_row_into_a_table": {
+      "type": "OpenApiConnection",
+      "inputs": {
+        "host": {
+          "connectionName": "shared_excelonlinebusiness",
+          "operationId": "AddRowV2",
+          "apiId": "/providers/Microsoft.PowerApps/apis/shared_excelonlinebusiness"
+        },
+        "parameters": {
+          "source": "me",
+          "drive": "OneDrive",
+          "file": "/Consolidado/Consolidado_@{formatDateTime(utcNow(),'yyyy_MM')}.xlsx",
+          "table": "TabelaConsolidado",
+          "item": {
+            "Colaborador": "@triggerOutputs()?['body/employee']",
+            "Data": "@triggerOutputs()?['body/date']",
+            "Fornecedor": "@outputs('Normalizar_fornecedor')",
+            "Categoria": "@outputs('Inferir_categoria')",
+            "Valor (R$)": "@float(triggerOutputs()?['body/amount'])",
+            "Limite (R$)": "@outputs('Limite_da_categoria')"
+          }
+        }
+      },
+      "runAfter": {
+        "Condition_Linha_valida": ["Succeeded"]
+      }
+    },
+    "Run_script_consolidate": {
+      "type": "OpenApiConnection",
+      "inputs": {
+        "host": {
+          "connectionName": "shared_excelonlinebusiness",
+          "operationId": "RunScriptProd",
+          "apiId": "/providers/Microsoft.PowerApps/apis/shared_excelonlinebusiness"
+        },
+        "parameters": {
+          "source": "me",
+          "drive": "OneDrive",
+          "file": "/Consolidado/Consolidado_@{formatDateTime(utcNow(),'yyyy_MM')}.xlsx",
+          "scriptId": "consolidate"
+        }
+      },
+      "runAfter": {
+        "Add_a_row_into_a_table": ["Succeeded"]
+      }
+    },
+    "Set_Resumo": {
+      "type": "SetVariable",
+      "inputs": {
+        "name": "Resumo",
+        "value": "@body('Run_script_consolidate')?['result']"
+      },
+      "runAfter": {
+        "Run_script_consolidate": ["Succeeded"]
+      }
+    },
+    "Post_message_no_Teams": {
+      "type": "OpenApiConnection",
+      "inputs": {
+        "host": {
+          "connectionName": "shared_teams",
+          "operationId": "PostMessageToConversation",
+          "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams"
+        },
+        "parameters": {
+          "poster": "Flow bot",
+          "location": "Channel",
+          "body": {
+            "recipient": {
+              "channelId": "Financeiro-Aprovacoes"
+            },
+            "messageBody": "@concat('Despesa processada — ', triggerOutputs()?['body/employee'], ' | ', outputs('Inferir_categoria'), ' | R$ ', formatNumber(float(triggerOutputs()?['body/amount']), 'F2'), ' | Status: ', if(equals(outputs('Condition_Linha_valida'), null), 'Processado', 'Processado'), ' | Acumulado aprovado no mês: R$ ', formatNumber(float(coalesce(variables('Resumo')?['totalApprovedAmount'], 0)), 'F2'))"
+          }
+        }
+      },
+      "runAfter": {
+        "Set_Resumo": ["Succeeded"]
+      }
+    }
+  },
+  "outputs": {}
+}
